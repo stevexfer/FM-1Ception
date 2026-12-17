@@ -224,6 +224,8 @@ private:
     void runFileJob (int slot, const juce::File&, bool exporting);
     void setLeadFromBlockSize (double sampleRate);
     void applySlotRatio (Slot&, double hostHz) const;
+    /** Host transport as MIDI clock and start/stop when the buffer has none (DAW sync). */
+    void injectHostSyncMidi (juce::MidiBuffer& midi, int numSamples, bool hostMidiClock);
     static void sendMidi (Slot&, Fm1e*, juce::uint64 frame, juce::uint8 status, juce::uint8 d1, juce::uint8 d2, juce::uint8 len);
     static void releaseHeld (Slot&, Fm1e*, juce::uint64 frame);
 
@@ -238,6 +240,8 @@ private:
     std::atomic<bool> multiOut { false };
 
     double hostHz = 44100.0;
+    bool hostSyncPlaying = false;
+    double hostClockPhase = 0.0;
     int lead = 2048;
     int maxBlock = 512;
     float gainStep = 1.0f / 480.0f;

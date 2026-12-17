@@ -24,6 +24,12 @@ int channelMessageLength (juce::uint8 status)
     }
 }
 
+/** Channel messages, or system real time (F8..FF: 1 byte). */
+int midiMessageLength (juce::uint8 status)
+{
+    return status >= 0xF8 ? 1 : channelMessageLength (status);
+}
+
 /** Boot a firmware with its flash and, if there is one, the machine saved with them (a plain boot
     if it does not fit them). Flash that does not parse is dropped rather than losing the firmware
     too: false then. */
@@ -513,6 +519,46 @@ void FM1CeptionProcessor::duplicateToAll (int slot)
 }
 
 //==============================================================================
+void FM1CeptionProcessor::injectHostSyncMidi (juce::MidiBuffer& midi, int numSamples, bool hostMidiClock)
+{
+    auto* ph = getPlayHead();
+    if (ph == nullptr)
+        return;
+
+    const auto pos = ph->getPosition();
+    if (! pos.hasValue())
+        return;
+
+    const bool playing = pos->getIsPlaying();
+    const auto bpm = pos->getBpm();
+
+    if (playing && ! hostSyncPlaying)
+    {
+        midi.addEvent (juce::MidiMessage (0xFA), 0);
+        hostClockPhase = 0.0;
+    }
+    else if (! playing && hostSyncPlaying)
+        midi.addEvent (juce::MidiMessage (0xFC), 0);
+    hostSyncPlaying = playing;
+
+    if (! playing || hostMidiClock || ! bpm.hasValue() || *bpm <= 0.0)
+        return;
+
+    const double samplesPerClock = hostHz / ((*bpm / 60.0) * 24.0);
+    if (samplesPerClock < 1.0)
+        return;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        hostClockPhase -= 1.0;
+        while (hostClockPhase <= 0.0)
+        {
+            midi.addEvent (juce::MidiMessage (0xF8), i);
+            hostClockPhase += samplesPerClock;
+        }
+    }
+}
+
 void FM1CeptionProcessor::setLeadFromBlockSize (double sampleRate)
 {
     hostHz = sampleRate;
@@ -539,6 +585,8 @@ void FM1CeptionProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     maxBlock = juce::jmax (1, samplesPerBlock);
     setLeadFromBlockSize (sampleRate);
+    hostSyncPlaying = false;
+    hostClockPhase = 0.0;
     remoteScratch.ensureSize (8192);
 
     mainGain.reset (sampleRate, 0.02);
@@ -636,6 +684,17 @@ void FM1CeptionProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         take (r.startIndex2, r.blockSize2);
     }
 
+    bool hostMidiClock = false;
+    for (const auto meta : midi)
+    {
+        if (meta.numBytes >= 1 && meta.data[0] == 0xF8)
+        {
+            hostMidiClock = true;
+            break;
+        }
+    }
+    injectHostSyncMidi (midi, n, hostMidiClock);
+
     // each enabled output pair's channels (null: off); bus 0 is the main output
     std::array<float*, kMaxEngines> busL {}, busR {};
     for (int b = 0; b < juce::jmin (kMaxEngines, getBusCount (false)); ++b)
@@ -700,13 +759,18 @@ void FM1CeptionProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
                     const auto* d = meta.data;
                     if (! hears || meta.numBytes < 1)
                         continue;
-                    const int len = channelMessageLength (d[0]);
+                    const int len = midiMessageLength (d[0]);
                     if (len == 0 || meta.numBytes < len)
                         continue;
+                    const auto frame = start + (juce::uint64) (meta.samplePosition * s.ratio) + (juce::uint64) s.lead;
+                    if (d[0] >= 0xF8)
+                    {
+                        sendMidi (s, e, frame, d[0], 0, 0, (juce::uint8) len);
+                        continue;
+                    }
                     if (rx != 0 && (d[0] & 0x0f) != rx - 1)
                         continue;
                     const auto status = (juce::uint8) (tx != 0 ? ((d[0] & 0xf0) | (tx - 1)) : d[0]);
-                    const auto frame = start + (juce::uint64) (meta.samplePosition * s.ratio) + (juce::uint64) s.lead;
                     sendMidi (s, e, frame, status, len > 1 ? d[1] : 0, len > 2 ? d[2] : 0, (juce::uint8) len);
                 }
 
