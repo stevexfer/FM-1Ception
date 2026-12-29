@@ -57,6 +57,10 @@ public:
         virtual void setRemoteMaster (int slot, float value) = 0;
         /** The unit's TRS MIDI in: whole messages, each with its status byte. */
         virtual void remoteMidiIn (const juce::uint8* msgs, int n) = 0;
+        /** Follow the next (+1) or previous (-1) engine that has a firmware. */
+        virtual void remoteStep (int /*direction*/) {}
+        /** Follow engine `slot` (0..); one the plugin is not showing is ignored. */
+        virtual void remoteSelect (int /*slot*/) {}
     };
 
     enum class State { off, looking, connecting, connected };
@@ -109,6 +113,10 @@ public:
     bool isEnabled() const noexcept { return enabled.load(); }
 
     Status status() const;
+    /** What a real link's own MIDI input, "Ception engine control", understands, on any channel:
+        Program Change 0..7 follows engine 1..8, CC 96 the next one with a firmware, CC 97 the
+        previous one. The link's thread carries it out. */
+    void controlMidi (const juce::MidiMessage&) noexcept;
     /** The engine's LEDs at RemoteFM1's four levels, steadily. Each LED's lit fraction is a short sample,
         so one near a level's edge would jump between levels every frame (the unit's LEDs flicker): it is
         smoothed a little, and a level is left only once the LED is well under it (hysteresis). */
@@ -157,6 +165,7 @@ public:
 private:
     struct Port;
     struct Runner;
+    struct Control;
 
     void openSession();
     void closeSession();
@@ -180,6 +189,9 @@ private:
 
     rfm_fake_t* const fake;
     std::unique_ptr<Runner> runner;
+    std::atomic<int> pendingSelect { -1 }, pendingSteps { 0 };
+    std::unique_ptr<juce::MidiInputCallback> control;   // (declared first: outlives its input)
+    std::unique_ptr<juce::MidiInput> controlIn;
 
     // the hosts: taken by step() for its whole turn, so a detached host is never called again
     mutable std::recursive_mutex hostsLock;

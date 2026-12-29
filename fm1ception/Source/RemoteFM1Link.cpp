@@ -251,6 +251,19 @@ struct RemoteFM1Link::Port final : juce::MidiInputCallback
 };
 
 //==============================================================================
+struct RemoteFM1Link::Control final : juce::MidiInputCallback
+{
+    explicit Control (RemoteFM1Link& l) : link (l) {}
+
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override
+    {
+        link.controlMidi (m);
+    }
+
+    RemoteFM1Link& link;
+};
+
+//==============================================================================
 struct RemoteFM1Link::Runner final : juce::Thread
 {
     explicit Runner (RemoteFM1Link& l) : juce::Thread ("RemoteFM1"), link (l) {}
@@ -283,12 +296,21 @@ RemoteFM1Link::RemoteFM1Link() : fake (nullptr)
     enabled = (bool) v.getProperty ("enabled", true) && ! offline.load();
     runner = std::make_unique<Runner> (*this);
     runner->startThread (juce::Thread::Priority::high);
+    if (! offline.load())
+    {
+        // (not named "FM-1...": the scan for units would look at it)
+        control = std::make_unique<Control> (*this);
+        controlIn = juce::MidiInput::createNewDevice ("Ception engine control", control.get());
+        if (controlIn != nullptr)   // (nullptr: no virtual ports on this system)
+            controlIn->start();
+    }
 }
 
 RemoteFM1Link::RemoteFM1Link (rfm_fake_t* f) : fake (f) {}
 
 RemoteFM1Link::~RemoteFM1Link()
 {
+    controlIn.reset();
     // every host has detached by now, so the thread is ending the session (SESSION 0: the unit
     // goes back to its own screen); give it the time that takes
     if (runner != nullptr)
@@ -301,6 +323,20 @@ RemoteFM1Link::~RemoteFM1Link()
 juce::File RemoteFM1Link::settingsFile()
 {
     return prefs::folder().getParentDirectory().getChildFile ("RemoteFM1.json");
+}
+
+//==============================================================================
+void RemoteFM1Link::controlMidi (const juce::MidiMessage& m) noexcept
+{
+    if (m.isProgramChange())
+    {
+        pendingSteps = 0;   // (an engine by number overrides the steps still waiting)
+        pendingSelect = m.getProgramChangeNumber();
+    }
+    else if (m.isController() && m.getControllerNumber() == 96)
+        ++pendingSteps;
+    else if (m.isController() && m.getControllerNumber() == 97)
+        --pendingSteps;
 }
 
 //==============================================================================
@@ -624,6 +660,10 @@ void RemoteFM1Link::step (juce::uint32 now)
 
     // a firmware update of a unit holds the port and every engine: keep off it
     const bool want = enabled.load() && owner != nullptr && ! fm1d_busy();
+    if (const int slot = pendingSelect.exchange (-1); want && slot >= 0)
+        owner->remoteSelect (slot);
+    for (int steps = pendingSteps.exchange (0); want && steps != 0; steps += steps > 0 ? -1 : 1)
+        owner->remoteStep (steps > 0 ? 1 : -1);
     if (! want)
     {
         if (session == nullptr)
