@@ -202,6 +202,26 @@ std::shared_ptr<fm1c::EngineHandle> FM1CeptionProcessor::remoteEngine (int& slot
     return engine (slot);
 }
 
+void FM1CeptionProcessor::remoteSelect (int slot)
+{
+    if (juce::isPositiveAndBelow (slot, numEngines.load()))
+        setSelected (slot);
+}
+
+void FM1CeptionProcessor::remoteStep (int direction)
+{
+    const int n = numEngines.load(), from = getSelected();
+    for (int i = 1; i < n; ++i)
+    {
+        const int s = ((from + i * direction) % n + n) % n;
+        if (auto h = engine (s); h != nullptr && h->hasFirmware())
+        {
+            setSelected (s);
+            return;
+        }
+    }
+}
+
 float FM1CeptionProcessor::remoteMaster (int slot)
 {
     return juce::isPositiveAndBelow (slot, kMaxEngines) ? slots[(size_t) slot].master->get() : 0.0f;

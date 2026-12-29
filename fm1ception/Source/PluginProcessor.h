@@ -182,6 +182,8 @@ public:
     // fm1c::RemoteFM1Link::Host (on the link's thread)
     std::shared_ptr<fm1c::EngineHandle> remoteEngine (int& slot) override;
     float remoteMaster (int slot) override;
+    void remoteStep (int direction) override;
+    void remoteSelect (int slot) override;
     void setRemoteMaster (int slot, float value) override;
     void remoteMidiIn (const juce::uint8* msgs, int n) override;
 

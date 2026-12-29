@@ -662,6 +662,10 @@ void remoteFM1()
         float remoteMaster (int) override { return master; }
         void setRemoteMaster (int, float v) override { master = v; ++masterSets; }
         void remoteMidiIn (const juce::uint8* m, int n) override { midiIn.insert (midiIn.end(), m, m + n); }
+        std::vector<int> steps;
+        void remoteStep (int d) override { steps.push_back (d); }
+        std::vector<int> selects;
+        void remoteSelect (int s) override { selects.push_back (s); }
     };
 
     rfm_fake_cfg_t cfg;
@@ -687,6 +691,15 @@ void remoteFM1()
         check (run (3000, [&] { return link.status().state == RemoteFM1Link::State::connected; }),
                "a session starts: " + link.describe (&host));
         check (rfm_fake_touch (fake) & RFM_TOUCH_F_VEL, "the keys' velocity is asked for");
+
+        link.controlMidi (juce::MidiMessage::controllerEvent (1, 96, 0));
+        run (20);
+        link.controlMidi (juce::MidiMessage::controllerEvent (1, 97, 0));
+        run (20);
+        check (host.steps == std::vector<int> { 1, -1 }, "CC 96 and 97 step the engines");
+        link.controlMidi (juce::MidiMessage::programChange (5, 3));
+        run (20);
+        check (host.selects == std::vector<int> { 3 }, "a Program Change names the engine");
 
         // the engine has no firmware: the unit says so
         run (300);
@@ -779,6 +792,27 @@ void remoteFM1()
                "the session ends when the host goes");
     }
     rfm_fake_free (fake);
+}
+
+/** Stepping from the remote panel skips the engines with nothing to play. */
+void remoteStep (const juce::File& fw)
+{
+    FM1CeptionProcessor p;
+    p.setNumEngines (4);
+    p.loadFileNow (0, fw);
+    p.loadFileNow (2, fw);
+    auto& host = static_cast<RemoteFM1Link::Host&> (p);
+    p.setSelected (0);
+    host.remoteStep (1);
+    check (p.getSelected() == 2, "next skips an empty engine");
+    host.remoteStep (1);
+    check (p.getSelected() == 0, "next wraps round");
+    host.remoteStep (-1);
+    check (p.getSelected() == 2, "previous goes the other way");
+    host.remoteSelect (1);
+    check (p.getSelected() == 1, "an engine is selected by number, empty or not");
+    host.remoteSelect (6);
+    check (p.getSelected() == 1, "a number past the engines shown is ignored");
 }
 
 /** The real thing: an FM-1 running RemoteFM1 on this computer as the panel of a processor whose
@@ -876,6 +910,8 @@ int main (int argc, char** argv)
         return snapshots (juce::File (juce::String::fromUTF8 (argv[2])), findFirmware (argc - 2, argv + 2));
 
     remoteFM1();
+    if (const auto f = findFirmware (argc, argv); f.existsAsFile())
+        remoteStep (f);
 
     std::cout << "\n=== engines come and go ===" << std::endl;
     {
